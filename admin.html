@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Trip Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Login -->
+<div class="login" id="loginBox" hidden>
+  <h1>Organiser login</h1>
+  <p class="sub" id="loginSub" style="color:var(--muted);margin-bottom:8px"></p>
+  <form id="loginForm">
+    <div id="emailWrap">
+      <label class="f" for="email">Email</label>
+      <input type="email" id="email" autocomplete="username">
+    </div>
+    <label class="f" for="pw">Password</label>
+    <input type="password" id="pw" autocomplete="current-password" required>
+    <div class="msg" id="loginMsg" role="alert"></div>
+    <button class="btn full" type="submit">Log in</button>
+  </form>
+  <a class="adminlink" href="index.html">Back to registration</a>
+</div>
+
+<!-- Dashboard -->
+<div class="admin" id="dash" hidden>
+  <div class="bar">
+    <h1 id="dTitle">Dashboard<small id="dSub"></small></h1>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn sm" id="csvBtn">Download CSV</button>
+      <a class="btn ghost sm" href="index.html">Registration page</a>
+      <button class="btn ghost sm" id="logoutBtn">Log out</button>
+    </div>
+  </div>
+
+  <div class="msg" id="dashErr"></div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="panel">
+    <h2>Registrations by department</h2>
+    <div id="depts"></div>
+  </div>
+
+  <div class="tools">
+    <input type="text" id="q" placeholder="Search name, code, mobile">
+    <select id="fDept"><option value="">All departments</option></select>
+    <select id="fFood">
+      <option value="">Veg and non-veg</option>
+      <option>Veg</option><option>Non-Veg</option>
+    </select>
+    <select id="fGender">
+      <option value="">All genders</option>
+      <option>Male</option><option>Female</option><option>Other</option>
+    </select>
+  </div>
+
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>Name</th><th>Emp code</th><th>Mobile</th><th>Gender</th><th>Department</th><th>Veg / Non-veg</th><th>Food preference</th><th>Registered</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" hidden>No registrations match.</div>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="config.js"></script>
+<script src="store.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let ALL = [];
+  let unsub = null;
+
+  document.title = window.TRIP.name + " Dashboard";
+  $("dTitle").firstChild.textContent = window.TRIP.name + " dashboard";
+  $("dSub").textContent = window.TRIP.date + " | " + window.TRIP.place;
+
+  if (!Store.live) {
+    $("emailWrap").hidden = true;
+    $("loginSub").textContent = "Demo mode. Use the password set in config.js.";
+  }
+
+  /* ---------- Auth ---------- */
+  Store.onAuth((loggedIn) => {
+    $("loginBox").hidden = loggedIn;
+    $("dash").hidden = !loggedIn;
+    if (loggedIn) {
+      if (unsub) unsub();
+      unsub = Store.subscribe((list) => { ALL = list; $("dashErr").className = "msg"; render(); }, (err) => {
+        $("dashErr").className = "msg err";
+        $("dashErr").textContent = "Cannot read data. This account is not allowed in the Firestore rules (" + err.code + "). Check the admin email in firestore.rules.";
+      });
+    } else if (unsub) { unsub(); unsub = null; }
+  });
+
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const m = $("loginMsg"); m.className = "msg";
+    try { await Store.login($("email").value.trim(), $("pw").value); $("pw").value = ""; }
+    catch (err) { m.className = "msg err"; m.textContent = "Login failed. Check your email and password."; }
+  });
+  $("logoutBtn").addEventListener("click", () => Store.logout());
+
+  /* ---------- Helpers ---------- */
+  const fmt = (t) => new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); return td; };
+  const norm = (s) => String(s || "").trim().toLowerCase();
+
+  function filtered() {
+    const q = norm($("q").value), d = $("fDept").value, f = $("fFood").value, g = $("fGender").value;
+    return ALL.filter((r) =>
+      (!q || [r.name, r.empcode, r.mobile].some((v) => norm(v).includes(q))) &&
+      (!d || norm(r.department) === norm(d)) &&
+      (!f || r.foodtype === f) &&
+      (!g || r.gender === g)
+    );
+  }
+
+  /* ---------- Render ---------- */
+  function render() {
+    // Stats
+    const total = ALL.length;
+    const count = (fn) => ALL.filter(fn).length;
+    const tiles = [
+      ["Registered", total, "main"],
+      ["Veg", count((r) => r.foodtype === "Veg")],
+      ["Non-veg", count((r) => r.foodtype === "Non-Veg")],
+      ["Male", count((r) => r.gender === "Male")],
+      ["Female", count((r) => r.gender === "Female")],
+      ["Other", count((r) => r.gender === "Other")]
+    ];
+    const stats = $("stats"); stats.innerHTML = "";
+    tiles.forEach(([label, n, cls]) => {
+      const d = document.createElement("div"); d.className = "stat" + (cls ? " " + cls : "");
+      const b = document.createElement("b"); b.textContent = n;
+      const s = document.createElement("span"); s.textContent = label;
+      d.append(b, s); stats.append(d);
+    });
+
+    // Departments (group case-insensitively)
+    const groups = {};
+    ALL.forEach((r) => {
+      const k = norm(r.department) || "unknown";
+      if (!groups[k]) groups[k] = { label: (r.department || "Unknown").trim(), n: 0 };
+      groups[k].n++;
+    });
+    const list = Object.values(groups).sort((a, b) => b.n - a.n);
+    const max = list.length ? list[0].n : 1;
+    const dp = $("depts"); dp.innerHTML = "";
+    if (!list.length) dp.textContent = "No registrations yet.";
+    list.forEach((g) => {
+      const row = document.createElement("div"); row.className = "dept";
+      const l = document.createElement("span"); l.textContent = g.label;
+      const tr = document.createElement("div"); tr.className = "track";
+      const fl = document.createElement("div"); fl.className = "fill"; fl.style.width = (g.n / max * 100) + "%";
+      tr.append(fl);
+      const n = document.createElement("span"); n.className = "n"; n.textContent = g.n;
+      row.append(l, tr, n); dp.append(row);
+    });
+
+    // Department filter options (keep selection)
+    const sel = $("fDept"), keep = sel.value;
+    sel.innerHTML = '<option value="">All departments</option>';
+    list.map((g) => g.label).sort().forEach((lbl) => {
+      const o = document.createElement("option"); o.value = lbl; o.textContent = lbl; sel.append(o);
+    });
+    sel.value = keep;
+
+    // Table
+    const data = filtered();
+    const tb = $("rows"); tb.innerHTML = "";
+    data.forEach((r, i) => {
+      const tr = document.createElement("tr");
+      cell(tr, data.length - i);
+      cell(tr, r.name);
+      cell(tr, r.empcode);
+      cell(tr, r.mobile);
+      cell(tr, r.gender);
+      cell(tr, r.department);
+      const td = document.createElement("td");
+      const pill = document.createElement("span");
+      pill.className = "pill " + (r.foodtype === "Veg" ? "veg" : "nonveg");
+      pill.textContent = r.foodtype; td.append(pill); tr.append(td);
+      cell(tr, r.foodpref, "wrap");
+      cell(tr, fmt(r.createdAt));
+      const act = document.createElement("td");
+      const del = document.createElement("button");
+      del.className = "btn danger"; del.textContent = "Delete";
+      del.onclick = async () => {
+        if (!confirm("Delete the registration of " + r.name + " (" + r.empcode + ")?")) return;
+        try { await Store.remove(r.id); } catch (e) { alert("Could not delete. Check Firestore rules."); }
+      };
+      act.append(del); tr.append(act);
+      tb.append(tr);
+    });
+    $("empty").hidden = data.length > 0;
+  }
+
+  ["q", "fDept", "fFood", "fGender"].forEach((id) => $(id).addEventListener("input", render));
+
+  /* ---------- CSV export (respects current filters) ---------- */
+  $("csvBtn").addEventListener("click", () => {
+    const data = filtered().slice().reverse(); // oldest first
+    const head = ["Sl No", "Name", "Employee Code", "Mobile", "Gender", "Department", "Veg/Non-Veg", "Food Preference", "Registered At"];
+    // Prevent spreadsheet formula injection from user-entered text
+    const safe = (v) => { let s = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const lines = [head.map(safe).join(",")];
+    data.forEach((r, i) => lines.push([i + 1, r.name, r.empcode, r.mobile, r.gender, r.department, r.foodtype, r.foodpref, new Date(r.createdAt).toLocaleString("en-IN")].map(safe).join(",")));
+    const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "chikmagalur-trip-registrations.csv";
+    document.body.append(a); a.click(); a.remove();
+  });
+</script>
+</body>
+</html>
